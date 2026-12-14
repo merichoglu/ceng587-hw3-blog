@@ -15,43 +15,53 @@ I chose three classic tonemapping algorithms from the literature and used their 
 
 #### Adaptive Logarithmic Mapping for Displaying High Contrast Scenes by Drago et al. (2003) [1]
 
-Drago's method is a fast global operator built around the observation that human luminance perception is roughly logarithmic. Using a fixed logarithm base across the whole image creates a trade-off. A small base such as $$\log_2$$ keeps good contrast in dark and midtone regions, while a large base such as $$\log_{10}$$ compresses extreme highlights strongly at the cost of making dark regions look dull.
+Drago's method is a spatially uniform (global) operator built on the Weber-Fechner observation that human brightness perception is roughly logarithmic. Using a fixed logarithm base across the entire image creates a trade-off. A small base such as $$\log_2$$ rises steeply and keeps strong contrast in dark and midtone regions, while a large base such as $$\log_{10}$$ strongly compresses extreme highlights at the cost of making dark areas look dull.
 
-Drago et al. address this by smoothly interpolating the logarithm base between 2 and 10 depending on each pixel's radiance relative to the scene's maximum luminance $$L_{w,\max}$$. A user-chosen bias parameter $$b \in (0, 1)$$ shapes the interpolation curve through a Perlin-style bias function. Given world luminance $$L_w(x, y)$$ and maximum display luminance $$L_{d,\max}$$, the mapped display luminance is
+Drago et al. combine both behaviors by adapting the logarithm base per pixel between 2 and 10 depending on pixel radiance. First, each pixel's world luminance $$L_w$$ and the scene maximum $$L_{w\max}$$ are divided by the world adaptation luminance $$L_{wa}$$ (the logarithmic average of scene luminance). Then a Perlin-Hoffert bias power function, $$\mathrm{bias}_b(t) = t^{\log(b)/\log(0.5)}$$, interpolates the logarithm base smoothly across the scene. Given display maximum luminance $$L_{d\max}$$ (set to $$100\ \mathrm{cd/m^2}$$ in the paper), the mapped display luminance is
 
-$$L_d(x, y) = \frac{L_{d,\max} \cdot 0.01}{\log_{10}(L_{w,\max} + 1)} \cdot \frac{\log(L_w(x, y) + 1)}{\log\!\left(2 + 8 \left(\frac{L_w(x, y)}{L_{w,\max}}\right)^{\frac{\log(b)}{\log(0.5)}}\right)}$$
+$$L_d = \frac{L_{d\max} \cdot 0.01}{\log_{10}(L_{w\max} + 1)} \cdot \frac{\log(L_w + 1)}{\log\!\left(2 + \left(\left(\frac{L_w}{L_{w\max}}\right)^{\frac{\log(b)}{\log(0.5)}}\right) \cdot 8\right)}$$
 
-Higher values of $$b$$ push more of the output range toward dark and midtone details while compressing bright highlights more aggressively. After mapping luminance, RGB color channels are scaled proportionally with an optional saturation exponent.
+The bias parameter $$b$$ (useful range $$0.5$$ to $$1.0$$) controls the balance between shadow visibility and highlight compression. Lower values of $$b$$ keep the logarithm base closer to 2 across dark and midtone pixels, brightening dark details (with highlight clamping occurring below $$b = 0.7$$), while higher values push the base toward 10 sooner for stronger compression. Based on their user study, Drago et al. recommend $$b = 0.85$$ as a balanced default.
 
-For the evaluation, I used OpenCV's `cv2.createTonemapDrago(gamma=1.0, saturation=1.0, bias=0.85)` [5], where `bias=0.85` is the default value recommended in the original paper.
+For the evaluation, I used OpenCV's `cv2.createTonemapDrago(gamma=1.0, saturation=1.0, bias=0.85)` [5].
 
-#### Photographic Tone Reproduction for Digital Images by Reinhard et al. (2002) [2]
+#### Dynamic Range Reduction Inspired by Photoreceptor Physiology by Reinhard and Devlin (2005) [2]
 
-Reinhard's operator takes inspiration from Ansel Adams' Zone System in traditional film photography. It first estimates the overall brightness (key) of the scene using the log-average luminance
+OpenCV's `cv2.createTonemapReinhard` implements the photoreceptor tone reproduction operator of Reinhard and Devlin (2005) [2], which followed Reinhard et al.'s earlier photographic operator (2002) [4]. Instead of modeling darkroom dodging-and-burning, this operator models light and chromatic adaptation directly at the retinal photoreceptors (rods and cones) using a modified Naka-Rushton response equation (derived from Hood et al.).
 
-$$\bar{L}_w = \exp\!\left(\frac{1}{N} \sum_{x, y} \log(\delta + L_w(x, y))\right)$$
+$$V = \frac{I}{I + \sigma(I_a)}, \qquad \sigma(I_a) = (f I_a)^m$$
 
-where $$\delta$$ is a small constant added to avoid taking the logarithm of zero. World luminances are then scaled relative to $$\bar{L}_w$$ and passed through a smooth sigmoidal compression curve that preserves midtone contrast while rolling off extreme highlights asymptotically toward 1.
+Here $$I$$ is the input channel intensity, $$V \in [0, 1]$$ is the compressed photoreceptor output, and $$\sigma(I_a)$$ is the semi-saturation term controlled by adaptation level $$I_a$$, intensity multiplier $$f = \exp(-f')$$, and contrast exponent $$m$$. The contrast exponent $$m$$ is initialized automatically from the scene's log-luminance key $$k = (L_{\max} - L_{\mathrm{av}}) / (L_{\max} - L_{\min})$$ as $$m = 0.3 + 0.7 k^{1.4}$$, which keeps the operator independent of absolute radiance units.
 
-OpenCV's `cv2.createTonemapReinhard` implements the photoreceptor extension of this model by Reinhard and Devlin (2005) [4]. Each color channel $$I_c(x, y)$$ is mapped with a Naka-Rushton style response curve
+Instead of computing an expensive spatial neighborhood average for $$I_a$$ (which can introduce ringing), Reinhard and Devlin compute $$I_a$$ by interpolating between pixel intensity and global scene averages, and between luminance and per-channel intensities.
 
-$$I'_c(x, y) = \frac{I_c(x, y)}{I_c(x, y) + \sigma_c(x, y)}$$
+$$I_a^{\mathrm{local}} = c I_{r|g|b} + (1 - c) L, \qquad I_a^{\mathrm{global}} = c I_{r|g|b}^{\mathrm{av}} + (1 - c) L^{\mathrm{av}}$$
 
-where the semi-saturation term $$\sigma_c(x, y)$$ blends global channel averages, global luminance, and local pixel values. Three parameters control the behavior. `intensity` shifts overall exposure (in the range `[-8, 8]`), `light_adapt` controls how much adaptation relies on the local pixel versus the global scene (`0` is purely global and `1` is purely local), and `color_adapt` controls whether channels adapt independently (`0`) or strictly through luminance (`1`).
+$$I_a = a I_a^{\mathrm{local}} + (1 - a) I_a^{\mathrm{global}}$$
+
+Three OpenCV parameters map directly to this formulation. `intensity` ($$f' \in [-8, 8]$$, default `0.0`) shifts overall brightness, `light_adapt` ($$a \in [0, 1]$$) blends global scene adaptation (`0`) and pixel-based adaptation (`1`), and `color_adapt` ($$c \in [0, 1]$$) blends luminance-only adaptation (`0`, no chromatic adaptation) and independent channel adaptation (`1`, von Kries-style color cast removal).
 
 For the evaluation, I used `cv2.createTonemapReinhard(gamma=1.0, intensity=0.0, light_adapt=0.8, color_adapt=0.0)` [5].
 
 #### A Perceptual Framework for Contrast Processing of High Dynamic Range Images by Mantiuk et al. (2006) [3]
 
-Mantiuk's method takes a different route by working in the *perceptual contrast (gradient) domain* instead of mapping pixel intensities directly. Because the human visual system responds primarily to local contrast ratios, compressing gradients directly lets the operator reduce large global luminance jumps while keeping small local textures visible.
+Mantiuk's method operates in a *perceptually linearized contrast domain* instead of mapping pixel intensities directly. Because human vision is sensitive to relative luminance ratios (contrast) instead of absolute light levels, compressing contrasts in perceptual space lets the operator reduce huge dynamic range jumps while keeping subtle local textures visible and avoiding polarity-reversal halos.
 
-The algorithm works in four stages. First, it converts linear luminance $$L$$ into a perceptually uniform response $$R(L)$$ so that equal steps in $$R$$ correspond roughly to equal perceived contrast across bright and dark regions. Second, it builds a multi-scale Gaussian pyramid of $$R$$ and computes local contrast gradients $$G_k$$ between neighboring pixels at every scale $$k$$. Third, it scales those gradients by a contrast factor $$s$$,
+The framework has four stages. First, it builds a multi-scale Gaussian pyramid of log luminance $$x^k = \log_{10}(L^k)$$ and computes low-pass contrast values between neighboring pixels $$i$$ and $$j$$ at every pyramid level $$k$$.
 
-$$\hat{G}_k = G_k \cdot s$$
+$$G_{i,j}^k = \log_{10}(L_i^k / L_j^k) = x_i^k - x_j^k$$
 
-which attenuates large dynamic range steps across the pyramid. Finally, it reconstructs the display log-luminance image by solving a large sparse least-squares system (using an iterative conjugate gradient solver) whose gradients best match the scaled target gradients $$\hat{G}_k$$. Because of this multi-scale pyramid and iterative solver, Mantiuk is a true local contrast operator and is much slower than Drago and Reinhard.
+Second, it passes each contrast $$G_{i,j}^k$$ through a perceptual *transducer function* $$R = T(G)$$ derived from Whittle's suprathreshold contrast discrimination data, so that one unit in response $$R$$ corresponds to one Just Noticeable Difference (JND). The paper provides the analytical approximation $$T(G) = 54.09288 \cdot G^{0.41850}$$ (OpenCV uses this `0.4185` exponent directly). Third, in this perceptually uniform response space, contrast compression reduces to a simple linear scaling by a factor $$l \in (0, 1)$$ (`scale` in OpenCV).
 
-For the evaluation, I used `cv2.createTonemapMantiuk(gamma=1.0, scale=0.65, saturation=1.0)` [5], where `scale=0.65` is the contrast compression factor.
+$$\hat{R}_{i,j}^k = R_{i,j}^k \cdot l$$
+
+Applying the inverse transducer $$T^{-1}(\hat{R}_{i,j}^k)$$ yields modified target contrasts $$\hat{G}_{i,j}^k$$. Because $$T$$ is concave, linear scaling in $$R$$-space compresses large contrast jumps strongly while preserving small texture contrasts. Finally, because modified multi-scale contrasts rarely correspond to an exact image, the algorithm reconstructs the output log-luminance image by minimizing the least-squares objective across all $$K$$ pyramid levels.
+
+$$f(x_1^1, \dots, x_N^1) = \sum_{k=1}^{K} \sum_{i=1}^{N} \sum_{j \in \Phi_i} p_{i,j}^k \left(G_{i,j}^k - \hat{G}_{i,j}^k\right)^2$$
+
+Because constraints span every level of the Gaussian pyramid, the resulting linear system $$A \cdot X = B$$ is not sparse. Mantiuk et al. solve it iteratively using the biconjugate gradient method (OpenCV uses conjugate gradient iterations), which explains why Mantiuk is an order of magnitude slower than Drago and Reinhard.
+
+For the evaluation, I used `cv2.createTonemapMantiuk(gamma=1.0, scale=0.65, saturation=1.0)` [5].
 
 ### Difficulties I Faced
 
@@ -166,7 +176,7 @@ In this blog post, I compared three open-source HDR tonemapping algorithms from 
 
 **Table 2:** *Qualitative and runtime comparison across the three evaluated operators.*
 
-| Criterion | Drago (2003) | Reinhard (2002) | Mantiuk (2006) |
+| Criterion | Drago (2003) | Reinhard & Devlin (2005) | Mantiuk (2006) |
 | --- | --- | --- | --- |
 | Highlight preservation | Strong across all scenes | Slightly washes out bright stained glass and skylights | Best highlight sharpness and least window glare |
 | Shadow visibility | Strong and natural | Brightest and crispest shadows on extreme interiors | Clean shadows with slightly softer black contrast |
@@ -178,9 +188,9 @@ Overall, Drago gave the best balance of speed, natural contrast, and highlight-s
 ### References
 
 1. Drago, F., Myszkowski, K., Annen, T., & Chiba, N. (2003). Adaptive Logarithmic Mapping for Displaying High Contrast Scenes. *Computer Graphics Forum*, 22(3), 419–426.
-2. Reinhard, E., Stark, M., Shirley, P., & Ferwerda, J. (2002). Photographic Tone Reproduction for Digital Images. *ACM Transactions on Graphics*, 21(3), 267–276.
+2. Reinhard, E., & Devlin, K. (2005). Dynamic Range Reduction Inspired by Photoreceptor Physiology. *IEEE Transactions on Visualization and Computer Graphics*, 11(1), 13–24.
 3. Mantiuk, R., Myszkowski, K., & Seidel, H.-P. (2006). A Perceptual Framework for Contrast Processing of High Dynamic Range Images. *ACM Transactions on Applied Perception*, 3(3), 286–308.
-4. Reinhard, E., & Devlin, K. (2005). Dynamic Range Reduction Inspired by Photoreceptor Physiology. *IEEE Transactions on Visualization and Computer Graphics*, 11(1), 13–24.
+4. Reinhard, E., Stark, M., Shirley, P., & Ferwerda, J. (2002). Photographic Tone Reproduction for Digital Images. *ACM Transactions on Graphics*, 21(3), 267–276.
 5. OpenCV `photo` module HDR tonemapping documentation and source code (`tonemap.cpp`): <https://docs.opencv.org/4.x/d6/df5/group__photo__hdr.html>
 6. Debevec, P. E., & Malik, J. (1997). Recovering High Dynamic Range Radiance Maps from Photographs. In *Proceedings of SIGGRAPH 97*, pp. 369–378. Radiance maps: <https://www.pauldebevec.com/Research/HDR/#radiancemaps>
 7. Ward, G. (2003). Fast, Robust Image Registration for Compositing High Dynamic Range Photographs from Hand-Held Exposures. *Journal of Graphics Tools*, 8(2), 17–30.
