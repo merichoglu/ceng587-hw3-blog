@@ -1,0 +1,31 @@
+---
+---
+
+// plain white header and dark headings instead of Cayman's colored banner
+$header-bg-color: #fff;
+$header-bg-color-secondary: #fff;
+$header-heading-color: #222;
+$section-headings-color: #222;
+// Cayman's grays read as faint; use the heading color for all text
+$body-text-color: #222;
+$code-text-color: #222;
+$blockquote-text-color: #222;
+
+@import "jekyll-theme-cayman";
+
+.page-header {
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.project-tagline {
+  opacity: 1;
+}
+
+.project-name,
+.project-tagline,
+.main-content h1,
+.main-content h2,
+.main-content h3,
+.main-content h4 {
+  font-weight: 700;
+}

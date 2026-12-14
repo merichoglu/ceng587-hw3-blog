@@ -1,0 +1,11 @@
+title: Comparing Tonemapping Algorithms for HDR Imaging
+description: Blog Post for CENG587 HDR Imaging Assignment 3 by Meriç Buğra Haliloğlu 2580629
+theme: jekyll-theme-cayman
+markdown: kramdown
+kramdown:
+  input: GFM
+  math_engine: mathjax
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - vendor
